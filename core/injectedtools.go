@@ -935,38 +935,73 @@ func toolItemsInHistory(input []schemas.ResponsesMessage) (additionalTools, sear
 	return additionalTools, searchOutputs
 }
 
-// recordPreInjectionChatSnapshot stores the client's original Chat tool declarations
-// and tool_choice on ctx before gateway tool injection appends or rewrites entries.
+func extractChatToolChoicePin(choice *schemas.ChatToolChoice) string {
+	if choice == nil || choice.ChatToolChoiceStruct == nil {
+		return ""
+	}
+	switch choice.ChatToolChoiceStruct.Type {
+	case schemas.ChatToolChoiceTypeFunction:
+		if choice.ChatToolChoiceStruct.Function != nil {
+			return choice.ChatToolChoiceStruct.Function.Name
+		}
+	case schemas.ChatToolChoiceTypeCustom:
+		if choice.ChatToolChoiceStruct.Custom != nil {
+			return choice.ChatToolChoiceStruct.Custom.Name
+		}
+	}
+	return ""
+}
+
+func extractResponsesToolChoicePin(choice *schemas.ResponsesToolChoice) string {
+	if choice == nil || choice.ResponsesToolChoiceStruct == nil {
+		return ""
+	}
+	switch choice.ResponsesToolChoiceStruct.Type {
+	case schemas.ResponsesToolChoiceTypeFunction, schemas.ResponsesToolChoiceTypeCustom:
+		if choice.ResponsesToolChoiceStruct.Name != nil {
+			return *choice.ResponsesToolChoiceStruct.Name
+		}
+	}
+	return ""
+}
+
+// recordPreInjectionChatSnapshot stores the client's original Chat tool names and
+// tool_choice pin on ctx before gateway tool injection appends or rewrites entries.
+// Unpinned requests skip recording so no context value or slice is allocated.
 func recordPreInjectionChatSnapshot(ctx *schemas.BifrostContext, req *schemas.BifrostChatRequest) {
 	if ctx == nil || req == nil || req.Params == nil {
 		return
 	}
-	var toolChoice *schemas.ChatToolChoice
-	if req.Params.ToolChoice != nil {
-		cp := *req.Params.ToolChoice
-		toolChoice = &cp
+	pin := extractChatToolChoicePin(req.Params.ToolChoice)
+	if pin == "" {
+		return
 	}
+	names, allHaveNames := providerUtils.CollectChatToolNames(req.Params.Tools)
 	ctx.SetValue(schemas.BifrostContextKeyPreInjectionChatSnapshot, schemas.PreInjectionChatSnapshot{
-		Tools:      slices.Clone(req.Params.Tools),
-		ToolChoice: toolChoice,
+		ToolNames:    names,
+		AllHaveNames: allHaveNames,
+		OriginalPin:  pin,
 	})
 }
 
 // recordPreInjectionResponsesSnapshot stores the client's original Responses tool
-// declarations and tool_choice on ctx before gateway tool injection appends or rewrites
-// entries.
+// names (with namespace members resolved) and tool_choice pin on ctx before gateway
+// tool injection or request preparation appends or rewrites entries. Unpinned requests
+// skip recording so no context value or slice is allocated.
 func recordPreInjectionResponsesSnapshot(ctx *schemas.BifrostContext, req *schemas.BifrostResponsesRequest) {
 	if ctx == nil || req == nil || req.Params == nil {
 		return
 	}
-	var toolChoice *schemas.ResponsesToolChoice
-	if req.Params.ToolChoice != nil {
-		cp := *req.Params.ToolChoice
-		toolChoice = &cp
+	pin := extractResponsesToolChoicePin(req.Params.ToolChoice)
+	if pin == "" {
+		return
 	}
+	limit := providerUtils.ResolveToolNameLimit(ctx, schemas.ResolveBaseProvider(ctx, req.Provider), req.Model)
+	names, allHaveNames := providerUtils.CollectResponsesToolNames(req.Params.Tools, limit)
 	ctx.SetValue(schemas.BifrostContextKeyPreInjectionResponsesSnapshot, schemas.PreInjectionResponsesSnapshot{
-		Tools:      slices.Clone(req.Params.Tools),
-		ToolChoice: toolChoice,
+		ToolNames:    names,
+		AllHaveNames: allHaveNames,
+		OriginalPin:  pin,
 	})
 }
 

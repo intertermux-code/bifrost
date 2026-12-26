@@ -1781,11 +1781,16 @@ func TestConverseNovaGroundingPin_WithGatewayInjectedRename(t *testing.T) {
 
 type bedrockPinValidationProvider struct {
 	stubProvider
-	lastChatReq      *bedrock.BedrockConverseRequest
-	lastResponsesReq *bedrock.BedrockConverseRequest
+	lastChatReq           *bedrock.BedrockConverseRequest
+	lastResponsesReq      *bedrock.BedrockConverseRequest
+	seenChatSnapshot      bool
+	seenResponsesSnapshot bool
 }
 
 func (p *bedrockPinValidationProvider) ChatCompletion(ctx *schemas.BifrostContext, _ schemas.Key, request *schemas.BifrostChatRequest) (*schemas.BifrostChatResponse, *schemas.BifrostError) {
+	if ctx != nil && ctx.Value(schemas.BifrostContextKeyPreInjectionChatSnapshot) != nil {
+		p.seenChatSnapshot = true
+	}
 	req, err := bedrock.ToBedrockChatCompletionRequest(ctx, request)
 	if err != nil {
 		return nil, &schemas.BifrostError{
@@ -1803,6 +1808,9 @@ func (p *bedrockPinValidationProvider) ChatCompletion(ctx *schemas.BifrostContex
 }
 
 func (p *bedrockPinValidationProvider) Responses(ctx *schemas.BifrostContext, _ schemas.Key, request *schemas.BifrostResponsesRequest) (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
+	if ctx != nil && ctx.Value(schemas.BifrostContextKeyPreInjectionResponsesSnapshot) != nil {
+		p.seenResponsesSnapshot = true
+	}
 	req, err := bedrock.ToBedrockResponsesRequest(ctx, request)
 	if err != nil {
 		return nil, &schemas.BifrostError{
@@ -1813,6 +1821,29 @@ func (p *bedrockPinValidationProvider) Responses(ctx *schemas.BifrostContext, _ 
 	}
 	p.lastResponsesReq = req
 	return &schemas.BifrostResponsesResponse{}, nil
+}
+
+func (p *bedrockPinValidationProvider) ResponsesStream(ctx *schemas.BifrostContext, _ schemas.PostHookRunner, _ func(context.Context), _ schemas.Key, request *schemas.BifrostResponsesRequest) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
+	if ctx != nil && ctx.Value(schemas.BifrostContextKeyPreInjectionResponsesSnapshot) != nil {
+		p.seenResponsesSnapshot = true
+	}
+	req, err := bedrock.ToBedrockResponsesRequest(ctx, request)
+	if err != nil {
+		return nil, &schemas.BifrostError{
+			IsBifrostError: false,
+			StatusCode:     schemas.Ptr(400),
+			Error:          &schemas.ErrorField{Message: err.Error()},
+		}
+	}
+	p.lastResponsesReq = req
+	ch := make(chan *schemas.BifrostStreamChunk, 1)
+	ch <- &schemas.BifrostStreamChunk{
+		BifrostResponsesStreamResponse: &schemas.BifrostResponsesStreamResponse{
+			Type: schemas.ResponsesStreamResponseTypeCompleted,
+		},
+	}
+	close(ch)
+	return ch, nil
 }
 
 func TestDirectChatPinValidation_WithGatewayInjectedTools(t *testing.T) {
@@ -2025,4 +2056,234 @@ func TestDirectResponsesPinValidation_WithGatewayInjectedTools(t *testing.T) {
 		assert.Equal(t, 400, *bifrostErr.StatusCode)
 		assert.Contains(t, bifrostErr.Error.Message, "lookupp")
 	})
+}
+
+func TestDirectResponsesPinValidation_WithNamespacesAndGatewayInjectedTools(t *testing.T) {
+	src := fakeInjectedToolSource{
+		tools: map[string]schemas.ChatTool{
+			"tavily-search": {
+				Type: schemas.ChatToolTypeFunction,
+				Function: &schemas.ChatToolFunction{
+					Name:        "tavily-search",
+					Description: schemas.Ptr("Search via Tavily"),
+					Parameters: &schemas.ToolFunctionParameters{
+						Type: "object",
+						Properties: schemas.NewOrderedMapFromPairs(
+							schemas.KV("query", map[string]any{"type": "string"}),
+						),
+					},
+				},
+			},
+		},
+	}
+	set := resolveInjectedTools(context.Background(), src, &schemas.ProviderConfig{
+		InjectedTools: []schemas.InjectedTool{
+			{Name: "gateway_search", MCPClientName: "tavily", ToolName: "search"},
+		},
+	}, schemas.ResponsesRequest, nil)
+	require.NotNil(t, set)
+
+	namedNS := schemas.ResponsesTool{
+		Type:        schemas.ResponsesToolTypeNamespace,
+		Name:        schemas.Ptr("ns"),
+		Description: schemas.Ptr("Namespace tools"),
+		ResponsesToolNamespace: &schemas.ResponsesToolNamespace{
+			Tools: []schemas.ResponsesTool{
+				{
+					Type:                  schemas.ResponsesToolTypeFunction,
+					Name:                  schemas.Ptr("lookup"),
+					Description:           schemas.Ptr("Lookup item"),
+					ResponsesToolFunction: &schemas.ResponsesToolFunction{Parameters: &schemas.ToolFunctionParameters{Type: "object"}},
+				},
+			},
+		},
+	}
+	defaultNS := schemas.ResponsesTool{
+		Type:        schemas.ResponsesToolTypeNamespace,
+		Name:        schemas.Ptr("functions"),
+		Description: schemas.Ptr("Default namespace"),
+		ResponsesToolNamespace: &schemas.ResponsesToolNamespace{
+			Tools: []schemas.ResponsesTool{
+				{
+					Type:                  schemas.ResponsesToolTypeFunction,
+					Name:                  schemas.Ptr("get_weather"),
+					Description:           schemas.Ptr("Get weather"),
+					ResponsesToolFunction: &schemas.ResponsesToolFunction{Parameters: &schemas.ToolFunctionParameters{Type: "object"}},
+				},
+			},
+		},
+	}
+
+	makeReq := func(tools []schemas.ResponsesTool, pin string) *schemas.BifrostResponsesRequest {
+		return &schemas.BifrostResponsesRequest{
+			Provider: schemas.Bedrock,
+			Model:    "global.anthropic.claude-sonnet-4-6",
+			Input: []schemas.ResponsesMessage{
+				{
+					Role:    schemas.Ptr(schemas.ResponsesInputMessageRoleUser),
+					Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hello")},
+				},
+			},
+			Params: &schemas.ResponsesParameters{
+				Tools: tools,
+				ToolChoice: &schemas.ResponsesToolChoice{
+					ResponsesToolChoiceStruct: &schemas.ResponsesToolChoiceStruct{
+						Type: schemas.ResponsesToolChoiceTypeFunction,
+						Name: schemas.Ptr(pin),
+					},
+				},
+			},
+		}
+	}
+
+	runResponses := func(tools []schemas.ResponsesTool, pin string) (*bedrock.BedrockConverseRequest, *schemas.BifrostError) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		prov := &bedrockPinValidationProvider{stubProvider: stubProvider{key: schemas.Bedrock}}
+		msg := &ChannelMessage{
+			BifrostRequest: schemas.BifrostRequest{
+				RequestType:      schemas.ResponsesRequest,
+				ResponsesRequest: makeReq(tools, pin),
+			},
+			Context: ctx,
+		}
+		_, bifrostErr := (&Bifrost{}).runInjectedTools(prov, &schemas.ProviderConfig{}, msg, schemas.Key{}, set)
+		return prov.lastResponsesReq, bifrostErr
+	}
+
+	t.Run("named_namespace_pin_honoured", func(t *testing.T) {
+		req, bifrostErr := runResponses([]schemas.ResponsesTool{namedNS}, "lookup")
+		require.Nil(t, bifrostErr)
+		require.NotNil(t, req.ToolConfig)
+		require.NotNil(t, req.ToolConfig.ToolChoice)
+		require.NotNil(t, req.ToolConfig.ToolChoice.Tool)
+		assert.Equal(t, "ns__lookup", req.ToolConfig.ToolChoice.Tool.Name)
+	})
+
+	t.Run("default_functions_namespace_pin_honoured", func(t *testing.T) {
+		req, bifrostErr := runResponses([]schemas.ResponsesTool{defaultNS}, "get_weather")
+		require.Nil(t, bifrostErr)
+		require.NotNil(t, req.ToolConfig)
+		require.NotNil(t, req.ToolConfig.ToolChoice)
+		require.NotNil(t, req.ToolConfig.ToolChoice.Tool)
+		assert.Equal(t, "get_weather", req.ToolConfig.ToolChoice.Tool.Name)
+	})
+
+	t.Run("named_namespace_streaming_pin_honoured", func(t *testing.T) {
+		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+		prov := &bedrockPinValidationProvider{stubProvider: stubProvider{key: schemas.Bedrock}}
+		ch, bifrostErr := (&Bifrost{}).startInjectedResponsesStream(ctx, prov, &schemas.ProviderConfig{}, schemas.Key{}, makeReq([]schemas.ResponsesTool{namedNS}, "lookup"), set, nil, nil)
+		require.Nil(t, bifrostErr)
+		for range ch {
+		}
+		require.NotNil(t, prov.lastResponsesReq)
+		require.NotNil(t, prov.lastResponsesReq.ToolConfig)
+		require.NotNil(t, prov.lastResponsesReq.ToolConfig.ToolChoice)
+		require.NotNil(t, prov.lastResponsesReq.ToolConfig.ToolChoice.Tool)
+		assert.Equal(t, "ns__lookup", prov.lastResponsesReq.ToolConfig.ToolChoice.Tool.Name)
+	})
+
+	t.Run("undeclared_pin_beside_namespace_400s", func(t *testing.T) {
+		_, bifrostErr := runResponses([]schemas.ResponsesTool{namedNS}, "bogus")
+		require.NotNil(t, bifrostErr)
+		require.NotNil(t, bifrostErr.StatusCode)
+		assert.Equal(t, 400, *bifrostErr.StatusCode)
+		assert.Contains(t, bifrostErr.Error.Message, "bogus")
+	})
+
+	t.Run("namespace_container_name_pin_400s", func(t *testing.T) {
+		_, bifrostErr := runResponses([]schemas.ResponsesTool{namedNS}, "ns")
+		require.NotNil(t, bifrostErr)
+		require.NotNil(t, bifrostErr.StatusCode)
+		assert.Equal(t, 400, *bifrostErr.StatusCode)
+		assert.Contains(t, bifrostErr.Error.Message, "ns")
+	})
+}
+
+func TestPreInjectionSnapshot_SkippedWhenUnpinned(t *testing.T) {
+	src := fakeInjectedToolSource{
+		tools: map[string]schemas.ChatTool{
+			"tavily-search": {
+				Type: schemas.ChatToolTypeFunction,
+				Function: &schemas.ChatToolFunction{
+					Name:        "tavily-search",
+					Description: schemas.Ptr("Search via Tavily"),
+					Parameters:  &schemas.ToolFunctionParameters{Type: "object"},
+				},
+			},
+		},
+	}
+	set := resolveInjectedTools(context.Background(), src, &schemas.ProviderConfig{
+		InjectedTools: []schemas.InjectedTool{
+			{Name: "lookup", MCPClientName: "tavily", ToolName: "search"},
+		},
+	}, schemas.ChatCompletionRequest, nil)
+	require.NotNil(t, set)
+
+	chatTools := []schemas.ChatTool{{
+		Type:     schemas.ChatToolTypeFunction,
+		Function: &schemas.ChatToolFunction{Name: "get_weather", Parameters: &schemas.ToolFunctionParameters{Type: "object"}},
+	}}
+	respTools := []schemas.ResponsesTool{{
+		Type:                  schemas.ResponsesToolTypeFunction,
+		Name:                  schemas.Ptr("get_weather"),
+		ResponsesToolFunction: &schemas.ResponsesToolFunction{Parameters: &schemas.ToolFunctionParameters{Type: "object"}},
+	}}
+
+	for _, tc := range []struct {
+		name       string
+		chatChoice *schemas.ChatToolChoice
+		respChoice *schemas.ResponsesToolChoice
+	}{
+		{name: "absent"},
+		{
+			name:       "auto",
+			chatChoice: &schemas.ChatToolChoice{ChatToolChoiceStr: schemas.Ptr("auto")},
+			respChoice: &schemas.ResponsesToolChoice{ResponsesToolChoiceStr: schemas.Ptr("auto")},
+		},
+		{
+			name:       "none",
+			chatChoice: &schemas.ChatToolChoice{ChatToolChoiceStr: schemas.Ptr("none")},
+			respChoice: &schemas.ResponsesToolChoice{ResponsesToolChoiceStr: schemas.Ptr("none")},
+		},
+	} {
+		t.Run("chat_"+tc.name, func(t *testing.T) {
+			ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+			prov := &bedrockPinValidationProvider{stubProvider: stubProvider{key: schemas.Bedrock}}
+			msg := &ChannelMessage{
+				BifrostRequest: schemas.BifrostRequest{
+					RequestType: schemas.ChatCompletionRequest,
+					ChatRequest: &schemas.BifrostChatRequest{
+						Provider: schemas.Bedrock,
+						Model:    "global.anthropic.claude-sonnet-4-6",
+						Input:    []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hello")}}},
+						Params:   &schemas.ChatParameters{Tools: chatTools, ToolChoice: tc.chatChoice},
+					},
+				},
+				Context: ctx,
+			}
+			_, bifrostErr := (&Bifrost{}).runInjectedTools(prov, &schemas.ProviderConfig{}, msg, schemas.Key{}, set)
+			require.Nil(t, bifrostErr)
+			assert.False(t, prov.seenChatSnapshot, "unpinned chat request must not set pre-injection snapshot on context")
+		})
+
+		t.Run("responses_"+tc.name, func(t *testing.T) {
+			ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+			prov := &bedrockPinValidationProvider{stubProvider: stubProvider{key: schemas.Bedrock}}
+			msg := &ChannelMessage{
+				BifrostRequest: schemas.BifrostRequest{
+					RequestType: schemas.ResponsesRequest,
+					ResponsesRequest: &schemas.BifrostResponsesRequest{
+						Provider: schemas.Bedrock,
+						Model:    "global.anthropic.claude-sonnet-4-6",
+						Input:    []schemas.ResponsesMessage{{Role: schemas.Ptr(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: schemas.Ptr("hello")}}},
+						Params:   &schemas.ResponsesParameters{Tools: respTools, ToolChoice: tc.respChoice},
+					},
+				},
+				Context: ctx,
+			}
+			_, bifrostErr := (&Bifrost{}).runInjectedTools(prov, &schemas.ProviderConfig{}, msg, schemas.Key{}, set)
+			require.Nil(t, bifrostErr)
+			assert.False(t, prov.seenResponsesSnapshot, "unpinned responses request must not set pre-injection snapshot on context")
+		})
+	}
 }

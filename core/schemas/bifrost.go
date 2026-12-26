@@ -544,18 +544,22 @@ const (
 	BifrostContextKeyPreInjectionResponsesSnapshot       BifrostContextKey = "bifrost-pre-injection-responses-snapshot" // PreInjectionResponsesSnapshot (set by bifrost - DO NOT SET THIS MANUALLY) - client-declared tools and tool_choice recorded before gateway tool injection
 )
 
-// PreInjectionChatSnapshot records the client-declared tools and tool_choice on a Chat
-// request before gateway tool injection appends or rewrites entries.
+// PreInjectionChatSnapshot records the client-declared tool names and original
+// tool_choice pin on a Chat request before gateway tool injection appends or rewrites
+// entries.
 type PreInjectionChatSnapshot struct {
-	Tools      []ChatTool
-	ToolChoice *ChatToolChoice
+	ToolNames    []string
+	AllHaveNames bool
+	OriginalPin  string
 }
 
-// PreInjectionResponsesSnapshot records the client-declared tools and tool_choice on a
-// Responses request before gateway tool injection appends or rewrites entries.
+// PreInjectionResponsesSnapshot records the client-declared tool names and original
+// tool_choice pin on a Responses request before gateway tool injection appends or
+// rewrites entries.
 type PreInjectionResponsesSnapshot struct {
-	Tools      []ResponsesTool
-	ToolChoice *ResponsesToolChoice
+	ToolNames    []string
+	AllHaveNames bool
+	OriginalPin  string
 }
 
 // Request attribution keys the Grant now carries. They are kept only for readers that have not
