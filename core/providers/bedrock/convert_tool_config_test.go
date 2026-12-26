@@ -3786,6 +3786,65 @@ func TestCollectResponsesToolNames_SkipsNamelessToolSearch(t *testing.T) {
 	})
 }
 
+func TestCollectResponsesToolNames_NamedNamespaceCustomMembers(t *testing.T) {
+	t.Run("named_namespace_custom_member_collected_bare_and_qualified", func(t *testing.T) {
+		tools := []schemas.ResponsesTool{
+			{
+				Type: schemas.ResponsesToolTypeNamespace,
+				Name: schemas.Ptr("shell"),
+				ResponsesToolNamespace: &schemas.ResponsesToolNamespace{
+					Tools: []schemas.ResponsesTool{
+						{
+							Type:                schemas.ResponsesToolTypeCustom,
+							Name:                schemas.Ptr("run"),
+							ResponsesToolCustom: &schemas.ResponsesToolCustom{},
+						},
+					},
+				},
+			},
+		}
+		limit := providerUtils.ResolveToolNameLimit(nil, schemas.Bedrock, "global.anthropic.claude-sonnet-4-6")
+		names, allHaveNames := providerUtils.CollectResponsesToolNames(tools, limit)
+		if !allHaveNames {
+			t.Fatalf("expected allHaveNames=true")
+		}
+		if len(names) != 2 || names[0] != "run" || names[1] != "shell__run" {
+			t.Fatalf("expected [run shell__run], got %v", names)
+		}
+		if err := validateResponsesToolChoicePinNames("shell", names, allHaveNames, 0); err == nil {
+			t.Fatalf("expected 400 error for container name 'shell', got nil")
+		}
+		bareNames, bareAll := collectResponsesToolNames(tools)
+		if !bareAll || len(bareNames) != 1 || bareNames[0] != "run" {
+			t.Fatalf("expected [run] without limit, got %v (all=%v)", bareNames, bareAll)
+		}
+	})
+
+	t.Run("default_functions_namespace_custom_member_collected_verbatim", func(t *testing.T) {
+		names, allHaveNames := collectResponsesToolNames([]schemas.ResponsesTool{
+			{
+				Type: schemas.ResponsesToolTypeNamespace,
+				Name: schemas.Ptr("functions"),
+				ResponsesToolNamespace: &schemas.ResponsesToolNamespace{
+					Tools: []schemas.ResponsesTool{
+						{
+							Type:                schemas.ResponsesToolTypeCustom,
+							Name:                schemas.Ptr("run"),
+							ResponsesToolCustom: &schemas.ResponsesToolCustom{},
+						},
+					},
+				},
+			},
+		})
+		if !allHaveNames {
+			t.Fatalf("expected allHaveNames=true")
+		}
+		if len(names) != 1 || names[0] != "run" {
+			t.Fatalf("expected [run], got %v", names)
+		}
+	})
+}
+
 func TestConvertToolConfigFromFiltered_MCPToolsetDoesNotBypassPinValidation(t *testing.T) {
 	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
 	model := "global.anthropic.claude-sonnet-4-6"

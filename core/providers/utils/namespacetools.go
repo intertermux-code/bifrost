@@ -879,7 +879,7 @@ func CollectResponsesToolNames(tools []schemas.ResponsesTool, limit ToolNameLimi
 			}
 			namespace := *tool.Name
 			for _, nested := range tool.ResponsesToolNamespace.Tools {
-				if nested.Type != schemas.ResponsesToolTypeFunction || nested.Name == nil || *nested.Name == "" {
+				if (nested.Type != schemas.ResponsesToolTypeFunction && nested.Type != schemas.ResponsesToolTypeCustom) || nested.Name == nil || *nested.Name == "" {
 					continue
 				}
 				names = append(names, *nested.Name)

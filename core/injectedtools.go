@@ -985,9 +985,10 @@ func recordPreInjectionChatSnapshot(ctx *schemas.BifrostContext, req *schemas.Bi
 }
 
 // recordPreInjectionResponsesSnapshot stores the client's original Responses tool
-// names (with namespace members resolved) and tool_choice pin on ctx before gateway
-// tool injection or request preparation appends or rewrites entries. Unpinned requests
-// skip recording so no context value or slice is allocated.
+// names (with namespace members and embedded additional_tools declarations resolved)
+// and tool_choice pin on ctx before gateway tool injection or request preparation
+// appends or rewrites entries. Unpinned requests skip recording so no context value
+// or slice is allocated.
 func recordPreInjectionResponsesSnapshot(ctx *schemas.BifrostContext, req *schemas.BifrostResponsesRequest) {
 	if ctx == nil || req == nil || req.Params == nil {
 		return
@@ -996,8 +997,26 @@ func recordPreInjectionResponsesSnapshot(ctx *schemas.BifrostContext, req *schem
 	if pin == "" {
 		return
 	}
+	tools := req.Params.Tools
+	var additional []schemas.ResponsesTool
+	for _, message := range req.Input {
+		if message.Type == nil || *message.Type != schemas.ResponsesMessageTypeAdditionalTools {
+			continue
+		}
+		var declared []schemas.ResponsesTool
+		if err := schemas.Unmarshal(message.AdditionalTools, &declared); err != nil {
+			continue
+		}
+		additional = append(additional, declared...)
+	}
+	if len(additional) > 0 {
+		combined := make([]schemas.ResponsesTool, 0, len(tools)+len(additional))
+		combined = append(combined, tools...)
+		combined = append(combined, additional...)
+		tools = combined
+	}
 	limit := providerUtils.ResolveToolNameLimit(ctx, schemas.ResolveBaseProvider(ctx, req.Provider), req.Model)
-	names, allHaveNames := providerUtils.CollectResponsesToolNames(req.Params.Tools, limit)
+	names, allHaveNames := providerUtils.CollectResponsesToolNames(tools, limit)
 	ctx.SetValue(schemas.BifrostContextKeyPreInjectionResponsesSnapshot, schemas.PreInjectionResponsesSnapshot{
 		ToolNames:    names,
 		AllHaveNames: allHaveNames,
