@@ -395457,14 +395457,14 @@
               "raw": "{\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": [\n        {\n          \"text\": \"What is the current weather in Tokyo?\"\n        }\n      ]\n    }\n  ],\n  \"toolConfig\": {\n    \"tools\": [\n      {\n        \"systemTool\": {\n          \"name\": \"nova_grounding\"\n        }\n      }\n    ],\n    \"toolChoice\": {\n      \"any\": {}\n    }\n  },\n  \"inferenceConfig\": {\n    \"maxTokens\": 256\n  }\n}"
             },
             "url": {
-              "raw": "{{baseUrl}}/bedrock/model/bedrock%2Fus.amazon.nova-pro-v1:0/converse-stream",
+              "raw": "{{baseUrl}}/bedrock/model/bedrock%2Fus.amazon.nova-2-lite-v1:0/converse-stream",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "bedrock",
                 "model",
-                "bedrock%2Fus.amazon.nova-pro-v1:0",
+                "bedrock%2Fus.amazon.nova-2-lite-v1:0",
                 "converse-stream"
               ]
             }
